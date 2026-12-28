@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { bloomBlendMode, envMapNormalization, limitTextureSize, worldPathIn } from './export.ts';
+import {
+	bloomBlendMode,
+	envMapNormalization,
+	limitTextureSize,
+	packFileStem,
+	readBuffers,
+	worldPathIn
+} from './export.ts';
+import type { Gltf } from './gltf.ts';
 import type { Vpk } from './vpk.ts';
 
 test('maps bloom blend modes from names and numbers', () => {
@@ -67,4 +78,41 @@ test('finds the world of a map shipped in its own vpk', () => {
 	assert.equal(worldPathIn(vpk, 'de_thera'), 'maps/thera/world.vwrld_c');
 	files.set('maps/de_thera/world.vwrld_c', 1);
 	assert.equal(worldPathIn(vpk, 'de_thera'), 'maps/de_thera/world.vwrld_c');
+});
+
+test('keeps characters the app rejects out of texture file names', () => {
+	assert.equal(
+		packFileStem('materials/willow branch_png_f9b5781.vtex_c'),
+		'willow_branch_png_f9b5781'
+	);
+});
+
+test('joins the buffers of a split glTF and moves its views', async () => {
+	const dir = await mkdtemp(join(tmpdir(), 'cdc-buffers-'));
+	try {
+		await writeFile(join(dir, 'world_0.bin'), new Uint8Array([1, 2, 3, 4, 5]));
+		await writeFile(join(dir, 'world_1.bin'), new Uint8Array([6, 7, 8, 9]));
+		const gltf: Gltf = {
+			accessors: [],
+			buffers: [
+				{ byteLength: 5, uri: 'world_0.bin' },
+				{ byteLength: 4, uri: 'world_1.bin' }
+			],
+			bufferViews: [
+				{ buffer: 0, byteOffset: 1, byteLength: 2 },
+				{ buffer: 1, byteLength: 4 }
+			]
+		};
+		const bin = await readBuffers(gltf, dir);
+		const bytes = gltf.bufferViews.map(({ byteOffset = 0, byteLength }) => [
+			...bin.subarray(byteOffset, byteOffset + byteLength)
+		]);
+		assert.deepEqual(bytes, [
+			[2, 3],
+			[6, 7, 8, 9]
+		]);
+		assert.ok(gltf.bufferViews.every((view) => view.buffer === 0));
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
 });

@@ -37,6 +37,7 @@ Usage: node apps/map-export/src/index.ts [options] <map> [map...]
 
 A map can also come from its own vpk, e.g. a Steam Workshop download:
   node apps/map-export/src/index.ts de_thera=C:\\path\\to\\thera.vpk
+The folder of the download works too.
 
 Example: node apps/map-export/src/index.ts de_dust2 de_mirage`;
 
