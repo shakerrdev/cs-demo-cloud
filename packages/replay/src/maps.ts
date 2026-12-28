@@ -17,6 +17,9 @@ type MapRow = [
 ];
 
 const rows: MapRow[] = [
+	['ar_baggage', 'Baggage', -1316, 1288, 2.539062, -5],
+	['ar_shoots', 'Shoots', -1368, 1952, 2.6875],
+	['ar_shoots_night', 'Shoots Night', -1368, 1952, 2.6875],
 	['cs_agency', 'Agency', -2597, 2079, 4.1817436],
 	['cs_alpine', 'Alpine', -2107, 4687, 6.5296063],
 	['cs_assault', 'Assault', 4041, 7838, 4.6],
@@ -25,6 +28,7 @@ const rows: MapRow[] = [
 	['cs_office', 'Office', -1838, 1858, 4.1],
 	['cs_shelter', 'Shelter', -3448, 3805, 3.311857],
 	['de_ancient', 'Ancient', -2953, 2164, 5],
+	['de_ancient_night', 'Ancient Night', -2953, 2164, 5],
 	['de_anubis', 'Anubis', -2796, 3328, 5.22],
 	['de_assembly', 'Assembly', 1628, 4512, 2.84],
 	['de_aztec', 'Aztec', -3200, 2841, 6],
@@ -33,7 +37,7 @@ const rows: MapRow[] = [
 	['de_brewery', 'Brewery', -4122, 4394, 2.1820312],
 	['de_cache', 'Cache', -2000, 3250, 5.5],
 	['de_canals', 'Canals', -2496, 1792, 4],
-	['de_cbble', 'Cobblestone', -3840, 3072, 6],
+	['de_cbble', 'Cobblestone', -3615, 2712, 4.724792],
 	['de_debris', 'Debris', -3015, 2919, 1.9445695],
 	['de_dogtown', 'Dogtown', -1741, 3295, 2.0323243],
 	['de_dust', 'Dust', -2850, 4073, 6],
@@ -57,7 +61,7 @@ const rows: MapRow[] = [
 	['de_sanctum', 'Sanctum', -1846, 674, 3.658203],
 	['de_stronghold', 'Stronghold', -2786, 2598, 2.9476247],
 	['de_thera', 'Thera', -85, 2261, 4.846961, -4],
-	['de_train', 'Train', -2308, 2078, 4.082077],
+	['de_train', 'Train', -2308, 2078, 4.082077, -50],
 	['de_vertigo', 'Vertigo', -3168, 1762, 4, 11700],
 	['de_warden', 'Warden', -3150, 2681, 5.642361],
 	['de_whistle', 'Whistle', -1825, 1104, 2.8]
