@@ -1493,10 +1493,10 @@ export class ReplayScene {
 		if (tags) this.drawXrayTags(ctx, width, height);
 
 		if (this.hurt > 0) {
-			const alpha = 0.6 * this.hurt;
+			const alpha = 0.4 * this.hurt;
 			for (const [from, to] of [
-				[0, width * 0.3],
-				[width, width * 0.7]
+				[0, width * 0.18],
+				[width, width * 0.82]
 			] as const) {
 				const edge = ctx.createLinearGradient(from, 0, to, 0);
 				edge.addColorStop(0, `rgba(190, 10, 10, ${alpha})`);
