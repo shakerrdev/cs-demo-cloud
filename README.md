@@ -47,8 +47,10 @@ Both views share the same playback, HUD, kill feed and timeline; **V** switches 
 
 Map assets come from Valve's game files, which is fine for a private instance but not something to redistribute publicly, so none are committed here. The worker downloads them the first time it parses a demo on a map (and on start for maps it already has demos of) into `data/maps`:
 
-- radar images (and lower-level images) from [CS Demo Manager](https://github.com/akiver/cs-demo-manager)'s repository at a pinned commit
-- 3D geometry from [awpy-data](https://github.com/pnxenopoulos/awpy-data)'s release for game build 2000930: per-map collision meshes, read straight out of the release zip with range requests (about 1 MB per map downloaded, CRC-checked), quantized to 16 bits and stored gzipped (0.2 to 2.5 MB per map)
+- radar images (and lower-level images) from [CS Demo Manager](https://github.com/akiver/cs-demo-manager)'s repository, and from [cs2-map-icons](https://github.com/MurkyYT/cs2-map-icons) for Baggage, Shoots and Ancient Night, both at a pinned commit
+- 3D geometry from [awpy-data](https://github.com/pnxenopoulos/awpy-data)'s release for game build 2000955, or 2000930 for maps Valve has removed since: per-map collision meshes, read straight out of the release zip with range requests (about 1 MB per map downloaded, CRC-checked), quantized to 16 bits and stored gzipped (0.2 to 2.5 MB per map)
+
+When an update of the app points at newer files, the worker replaces the stored ones the next time it starts.
 
 Map calibration (origin, scale, lower-level height) lives in `packages/replay/src/maps.ts`. Maps without awpy geometry still play in 2D.
 
