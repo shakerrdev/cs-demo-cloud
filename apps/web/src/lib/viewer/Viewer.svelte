@@ -136,6 +136,8 @@
 	let level = $state<'upper' | 'lower'>('upper');
 	let focus = $state<number | null>(null);
 	let view = $state<'2d' | '3d'>(savedView());
+	/** Once 3D was opened, its scene stays loaded behind the 2D view. */
+	let keep3d = $state(untrack(() => view) === '3d');
 	let cameraMode = $state<CameraMode>(initial.viewer.camera);
 	let roofs = $state(true);
 	let scene3d = $state.raw<ReplayScene | null>(null);
@@ -214,11 +216,20 @@
 
 	function setView(next: '2d' | '3d') {
 		view = next;
+		if (next === '3d') keep3d = true;
 		try {
 			localStorage.setItem(viewKey, next);
 		} catch {
 			return;
 		}
+	}
+
+	/** Fetches the 3D code while the pointer is still on its way to the button. */
+	function preload3d() {
+		if (keep3d) return;
+		void import('./three/scene.ts').catch(() => {});
+		if (mapPack) void import('./three/cs2/pack.ts').catch(() => {});
+		if (playerPack) void import('./three/cs2/players.ts').catch(() => {});
 	}
 
 	function savedFlag(key: string, fallback: boolean): boolean {
@@ -771,7 +782,7 @@
 	});
 
 	$effect(() => {
-		if (view !== '3d' || !canvas3d || !overlay3d) return;
+		if (!keep3d || !canvas3d || !overlay3d) return;
 		const canvas = canvas3d;
 		const overlay = overlay3d;
 		let disposed = false;
@@ -810,7 +821,7 @@
 	});
 
 	$effect(() => {
-		if (view !== '3d') return;
+		if (!keep3d) return;
 		const name = map;
 		mesh = undefined;
 		meshError = null;
@@ -898,7 +909,11 @@
 	});
 
 	$effect(() => {
-		scene3d?.setSize(stageWidth, stageHeight, pixelRatio);
+		scene3d?.setActive(view === '3d');
+	});
+
+	$effect(() => {
+		if (view === '3d') scene3d?.setSize(stageWidth, stageHeight, pixelRatio);
 	});
 
 	$effect(() => {
@@ -1290,19 +1305,23 @@
 			</div>
 		{/if}
 		<div class="canvas-wrap" class:idle style:width="{stageWidth}px" style:height="{stageHeight}px">
-			{#if view === '3d'}
+			{#if keep3d}
 				<canvas
 					bind:this={canvas3d}
 					class="scene"
+					hidden={view !== '3d'}
 					style:width="{stageWidth}px"
 					style:height="{stageHeight}px"
 				></canvas>
 				<canvas
 					bind:this={overlay3d}
 					class="overlay"
+					hidden={view !== '3d'}
 					style:width="{stageWidth}px"
 					style:height="{stageHeight}px"
 				></canvas>
+			{/if}
+			{#if view === '3d'}
 				{#if hudOn && replay}
 					<GameHud
 						{replay}
@@ -1559,6 +1578,8 @@
 						type="button"
 						class:active={view === '3d'}
 						aria-pressed={view === '3d'}
+						onpointerenter={preload3d}
+						onfocus={preload3d}
 						onclick={() => setView('3d')}>3D</button
 					>
 				</div>
@@ -2005,6 +2026,10 @@
 
 	canvas {
 		display: block;
+	}
+
+	canvas[hidden] {
+		display: none;
 	}
 
 	canvas.overlay {

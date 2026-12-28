@@ -126,6 +126,9 @@ const FLY_KEYS = new Set([
 ]);
 
 const SHADOW_SIZE = 4096;
+/** Least time between redraws that only show newly loaded textures. */
+const TEXTURE_REDRAW_MS = 500;
+
 export class ReplayScene {
 	onPick: ((index: number) => void) | null = null;
 	onCycle: ((direction: 1 | -1) => void) | null = null;
@@ -146,6 +149,9 @@ export class ReplayScene {
 	private height = 1;
 	private pixelRatio = 1;
 	private dirty = true;
+	private active = true;
+	private texturesChanged = false;
+	private lastDraw = 0;
 	private lastKey = '';
 	private framedMap: string | null = null;
 	private round = -1;
@@ -182,6 +188,8 @@ export class ReplayScene {
 	private crosshairs = new Map<string, Crosshair | null>();
 	private flyKeys = new Set<string>();
 	private sunShadow: SunShadow | null = null;
+	private shadowStale = false;
+	private packFailed = false;
 	private raycaster3: MeshRaycaster | null = null;
 	private raycasterMesh: MapMesh | null = null;
 	private transition: {
@@ -304,7 +312,8 @@ export class ReplayScene {
 			target instanceof HTMLElement &&
 			(['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable);
 		const keyDown = (event: KeyboardEvent) => {
-			if (this.mode !== 'free' || !canvas.isConnected || isTyping(event.target)) return;
+			if (!this.active || this.mode !== 'free' || !canvas.isConnected || isTyping(event.target))
+				return;
 			if (event.ctrlKey || event.metaKey || event.altKey) return;
 			if (FLY_KEYS.has(event.code)) {
 				this.flyKeys.add(event.code);
@@ -332,6 +341,16 @@ export class ReplayScene {
 			window.removeEventListener('keyup', keyUp);
 			window.removeEventListener('blur', blur);
 		};
+	}
+
+	/** A hidden scene keeps everything loaded but ignores the keyboard. */
+	setActive(active: boolean) {
+		if (active === this.active) return;
+		this.active = active;
+		this.flyKeys.clear();
+		this.transition = null;
+		this.autoScale.reset();
+		this.dirty = true;
 	}
 
 	setSize(width: number, height: number, pixelRatio: number) {
@@ -447,7 +466,7 @@ export class ReplayScene {
 				placeMap(this.mapObject, mesh);
 				this.scene.add(this.mapObject);
 				this.mapObject.updateMatrixWorld();
-				this.bakeShadow();
+				this.shadowStale = true;
 			}
 			this.mesh = mesh;
 		}
@@ -468,6 +487,7 @@ export class ReplayScene {
 		const key = version ? `${map}@${version}@${quality}` : '';
 		if (key === this.packKey) return;
 		this.packKey = key;
+		this.packFailed = false;
 		this.clearPack();
 		if (!version) {
 			this.onPackStatus?.({ state: 'none' });
@@ -500,7 +520,7 @@ export class ReplayScene {
 					return;
 				}
 				this.pack = pack;
-				pack.onChange = this.markDirty;
+				pack.onChange = this.markTextures;
 				pack.post.setSamples(this.graphics.msaa);
 				this.applyScale();
 				this.scene.add(pack.main);
@@ -524,6 +544,8 @@ export class ReplayScene {
 			.catch((error: Error) => {
 				if (this.packKey !== key) return;
 				console.warn(error);
+				this.packFailed = true;
+				this.dirty = true;
 				this.onPackStatus?.({ state: 'error', message: error.message });
 			});
 	}
@@ -708,8 +730,12 @@ export class ReplayScene {
 		}
 		this.fly();
 		if (this.controls.enabled) this.controls.update();
+		const now = performance.now();
+		if (this.texturesChanged && now - this.lastDraw >= TEXTURE_REDRAW_MS) this.dirty = true;
 		if (!this.dirty) return false;
 		this.dirty = false;
+		this.texturesChanged = false;
+		this.lastDraw = now;
 		this.renderer.info.reset();
 
 		profiler.begin('state');
@@ -746,6 +772,7 @@ export class ReplayScene {
 		}
 
 		profiler.end('state');
+		if (this.shadowStale && (!this.packKey || this.packFailed)) this.bakeShadow();
 		const debug = this.debug;
 		const cutZ = roofs ? 1e9 : this.cutHeight(focused) + ROOF_CUT;
 		this.mapMaterial.uniforms.uCutZ!.value = cutZ;
@@ -869,23 +896,35 @@ export class ReplayScene {
 		this.scene.background = background;
 	}
 
+	/**
+	 * Stops the scene at once, and frees it after the next page had a chance to show.
+	 * Losing the context first releases the GPU memory in one go, which is much faster than
+	 * deleting over a thousand textures one by one.
+	 */
 	dispose() {
-		this.sunShadow?.dispose();
 		this.packKey = '';
 		this.modelsKey = '';
-		this.clearModels();
-		this.clearPack();
 		this.detach();
 		this.controls.removeEventListener('change', this.markDirty);
 		this.controls.dispose();
-		this.actors.dispose();
-		this.mapObject?.geometry.dispose();
-		this.mapMaterial.dispose();
-		for (const texture of this.textures) texture.dispose();
 		profiler.detachGl();
-		this.renderer.dispose();
-		this.renderer.forceContextLoss();
+		setTimeout(() => {
+			this.renderer.forceContextLoss();
+			this.sunShadow?.dispose();
+			this.clearModels();
+			this.clearPack();
+			this.actors.dispose();
+			this.mapObject?.geometry.dispose();
+			this.mapMaterial.dispose();
+			for (const texture of this.textures) texture.dispose();
+			this.renderer.dispose();
+		}, 50);
 	}
+
+	/** While paused, redrawing for every texture would take the GPU time that loading them needs. */
+	private markTextures = () => {
+		this.texturesChanged = true;
+	};
 
 	private markDirty = () => {
 		this.dirty = true;
@@ -1121,6 +1160,7 @@ export class ReplayScene {
 	}
 
 	private bakeShadow() {
+		this.shadowStale = false;
 		this.sunShadow?.dispose();
 		this.sunShadow = null;
 		if (!this.mapObject) return;
@@ -1133,7 +1173,7 @@ export class ReplayScene {
 	}
 
 	contextRestored() {
-		if (this.mapObject && !this.pack) this.bakeShadow();
+		this.shadowStale = this.mapObject !== null;
 		this.dirty = true;
 	}
 
