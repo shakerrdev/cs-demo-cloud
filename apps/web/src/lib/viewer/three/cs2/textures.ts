@@ -110,6 +110,8 @@ export function limitMips(packed: PackTexture, maxSize: number): PackTexture {
 export function createTexture(source: PackTexture, options: TextureOptions = {}): THREE.Texture {
 	const packed = options.maxSize ? limitMips(source, options.maxSize) : source;
 	const compressed = compressedFormats[packed.format];
+	// Without dropped mips the views cover the whole file, so copying them only costs time.
+	const own = compressed && packed === source ? (data: Uint8Array) => data : copy;
 	const volume = (packed.flags & TEXTURE_VOLUME) !== 0;
 	const cubeArray = packed.faces === 6 && (packed.depth > 1 || options.array === true);
 	let texture: THREE.Texture;
@@ -120,7 +122,7 @@ export function createTexture(source: PackTexture, options: TextureOptions = {})
 			const faceBytes = mip.length / 6;
 			for (let face = 0; face < 6; face++) {
 				faceMips[face]!.push({
-					data: copy(mip.subarray(face * faceBytes, (face + 1) * faceBytes)),
+					data: own(mip.subarray(face * faceBytes, (face + 1) * faceBytes)),
 					width: mipSize(packed.width, level),
 					height: mipSize(packed.height, level)
 				});
@@ -156,7 +158,7 @@ export function createTexture(source: PackTexture, options: TextureOptions = {})
 		if (compressed) {
 			const level0 = packed.mipData[0]!;
 			const mipmaps = (volume ? [level0] : packed.mipData).map((data, level) => ({
-				data: copy(data),
+				data: own(data),
 				width: mipSize(packed.width, level),
 				height: mipSize(packed.height, level),
 				depth: layers
@@ -180,7 +182,7 @@ export function createTexture(source: PackTexture, options: TextureOptions = {})
 		}
 	} else if (compressed) {
 		const mipmaps = packed.mipData.map((data, level) => ({
-			data: copy(data),
+			data: own(data),
 			width: mipSize(packed.width, level),
 			height: mipSize(packed.height, level)
 		}));
@@ -226,8 +228,38 @@ export function createTexture(source: PackTexture, options: TextureOptions = {})
 	return texture;
 }
 
-export async function fetchPackTexture(url: string, signal?: AbortSignal): Promise<PackTexture> {
+const LARGE_FILES = 'cs2-large-files';
+const LARGE_FILES_KEPT = 4;
+
+async function fetchLarge(url: string, signal?: AbortSignal): Promise<Response> {
+	const cache = await globalThis.caches?.open(LARGE_FILES).catch(() => null);
+	const stored = await cache?.match(url).catch(() => undefined);
+	if (stored) return stored;
 	const response = await fetch(url, { signal });
+	if (cache && response.ok) void keepLarge(cache, url, response.clone());
+	return response;
+}
+
+async function keepLarge(cache: Cache, url: string, response: Response) {
+	try {
+		const path = new URL(url, location.href).pathname;
+		const kept = await cache.keys();
+		const outdated = kept.filter((request) => new URL(request.url).pathname === path);
+		const others = kept.filter((request) => !outdated.includes(request));
+		const surplus = others.slice(0, Math.max(0, others.length - LARGE_FILES_KEPT + 1));
+		for (const request of [...outdated, ...surplus]) await cache.delete(request);
+		await cache.put(url, response);
+	} catch {
+		// No room or an aborted download: the file is fetched again next time.
+	}
+}
+
+export async function fetchPackTexture(
+	url: string,
+	signal?: AbortSignal,
+	large = false
+): Promise<PackTexture> {
+	const response = await (large ? fetchLarge(url, signal) : fetch(url, { signal }));
 	if (!response.ok) throw new Error(`${url} answered ${response.status}`);
 	return decodePackTexture(await response.arrayBuffer());
 }

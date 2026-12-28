@@ -1,4 +1,4 @@
-import { skinPaintGlsl } from './skin-paint';
+import { skinPaintGlsl } from './skin-paint.ts';
 import { glovePaintGlsl } from './glove-paint.ts';
 import { playerShadowGlsl } from './player-shadows.ts';
 import { GRID_OVERFLOW, GRID_SLOTS, GRID_WIDTH } from './volume-grid.ts';

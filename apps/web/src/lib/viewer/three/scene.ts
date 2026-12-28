@@ -177,6 +177,8 @@ export class ReplayScene {
 	private replay: RoundReplay | null = null;
 	private muzzleFallback = new THREE.Vector3();
 	private modelsKey = '';
+	private modelsReady = false;
+	private modelsCompiling = false;
 	private started = performance.now();
 	private graphics: GraphicsSettings = defaultGraphics;
 	syncTiming = false;
@@ -222,6 +224,8 @@ export class ReplayScene {
 			antialias: options.antialias ?? true,
 			powerPreference: 'high-performance'
 		});
+		// Reading the compiler log makes the browser wait for the GPU.
+		this.renderer.debug.checkShaderErrors = import.meta.env.DEV;
 		const info = this.renderer.info;
 		profiler.attachGl(this.renderer.getContext() as WebGL2RenderingContext, () => ({
 			draws: info.render.calls,
@@ -514,7 +518,10 @@ export class ReplayScene {
 					pack.dispose();
 					return;
 				}
-				await this.compile(pack.main, pack.post.target);
+				await Promise.all([
+					this.compile(pack.main, pack.post.target),
+					pack.skyboxScene && this.compile(pack.skyboxScene, pack.post.skyTarget, pack.skyboxScene)
+				]);
 				if (this.packKey !== key) {
 					pack.dispose();
 					return;
@@ -526,6 +533,7 @@ export class ReplayScene {
 				this.scene.add(pack.main);
 				if (this.mapObject) this.mapObject.visible = false;
 				this.models?.setShading(pack.characterShading);
+				this.modelsReady = false;
 				void import('./cs2/effects.ts').then(async ({ GameEffects }) => {
 					if (this.pack !== pack) return;
 					const effects = new GameEffects();
@@ -576,6 +584,7 @@ export class ReplayScene {
 				models.viewmodel?.setConfig(this.config);
 				this.viewmodelKey = '';
 				models.setShading(this.pack?.characterShading ?? null);
+				this.modelsReady = false;
 				this.scene.add(models.root);
 				this.round = -1;
 				this.dirty = true;
@@ -592,10 +601,24 @@ export class ReplayScene {
 		await this.compile(group, this.pack.post.target);
 	}
 
-	private async compile(object: THREE.Object3D, target: THREE.WebGLRenderTarget | null) {
+	/** Shows the player models only once their shaders are compiled, so the first frame doesn't freeze. */
+	private async prepareModels(models: PlayerModels, pack: MapPack) {
+		if (this.modelsReady || this.modelsCompiling || !models.active) return;
+		this.modelsCompiling = true;
+		await this.compile(models.root, pack.post.target);
+		this.modelsCompiling = false;
+		this.modelsReady = models === this.models && pack === this.pack;
+		this.dirty = true;
+	}
+
+	private async compile(
+		object: THREE.Object3D,
+		target: THREE.WebGLRenderTarget | null,
+		lights: THREE.Scene = this.scene
+	) {
 		const previous = this.renderer.getRenderTarget();
 		this.renderer.setRenderTarget(target);
-		const done = this.renderer.compileAsync(object, this.camera, this.scene);
+		const done = this.renderer.compileAsync(object, this.camera, lights);
 		this.renderer.setRenderTarget(previous);
 		try {
 			await done;
@@ -720,6 +743,7 @@ export class ReplayScene {
 			this.updateHeightRange(replay);
 			this.dirty = true;
 		}
+		if (this.models && this.pack) this.prepareModels(this.models, this.pack);
 		if (this.framedMap !== (this.map?.name ?? '')) this.frame(replay);
 		if (mode !== this.mode) this.switchMode(mode);
 
@@ -777,9 +801,10 @@ export class ReplayScene {
 		const cutZ = roofs ? 1e9 : this.cutHeight(focused) + ROOF_CUT;
 		this.mapMaterial.uniforms.uCutZ!.value = cutZ;
 		this.pack?.setCutZ(cutZ);
-		const models = this.models?.active && debug.models ? this.models : null;
+		const showModels = this.modelsReady && this.models?.active === true;
+		const models = showModels && debug.models ? this.models : null;
 		profiler.begin('actors');
-		this.actors.setCapsules(!this.models?.active);
+		this.actors.setCapsules(!showModels);
 		this.actors.setFootsteps(this.config.viewer.footsteps);
 		this.actors.update(
 			replay,
@@ -792,7 +817,7 @@ export class ReplayScene {
 		);
 		profiler.end('actors');
 		profiler.begin('models');
-		if (this.models) this.models.root.visible = debug.models;
+		if (this.models) this.models.root.visible = showModels && debug.models;
 		models?.update(replay, tick, this.players, this.pov, xray && debug.ghosts);
 		if (this.effects) models?.updateProps(replay, tick);
 		profiler.end('models');
@@ -871,8 +896,10 @@ export class ReplayScene {
 		profiler.gpuBegin('player shadows');
 		pack.renderPlayerShadows(
 			renderer,
-			this.debug.shadows && this.debug.models ? (this.models?.casters() ?? []) : [],
-			this.camera.position
+			this.debug.shadows && this.debug.models && this.modelsReady
+				? (this.models?.casters() ?? [])
+				: [],
+			this.camera
 		);
 		profiler.gpuBegin('skybox');
 		if (pack.skyboxScene && this.debug.world) {

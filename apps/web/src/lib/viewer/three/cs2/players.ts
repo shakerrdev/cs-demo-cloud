@@ -246,6 +246,10 @@ export class PlayerPack {
 		return Boolean(this.agentSource?.agents[agent]);
 	}
 
+	agentLoaded(agent: string): boolean {
+		return this.loadedAgents.has(agent);
+	}
+
 	loadAgent(agent: string): Promise<Template | null> {
 		let promise = this.agents.get(agent);
 		if (!promise) {
@@ -463,6 +467,7 @@ export class PlayerPack {
 			mesh.frustumCulled = false;
 			if (mesh.isSkinnedMesh) meshes.push(mesh);
 		});
+		shareSkeletons(meshes);
 		return { root, meshes };
 	}
 
@@ -640,6 +645,7 @@ class PlayerModel {
 	private weaponSlot = new THREE.Group();
 	private weaponKey: string | null = null;
 	private weaponLoading: string | null = null;
+	private weaponClones = new Map<string, { object: THREE.Object3D; offset: THREE.Matrix4 }>();
 	private pack: PlayerPack;
 	private shading: WorldShading | null = null;
 	private quaternion = new THREE.Quaternion();
@@ -741,9 +747,10 @@ class PlayerModel {
 		if (shading === this.shading) return;
 		this.shading = shading;
 		for (const mesh of this.meshes) this.applyMaterial(mesh);
-		this.weaponSlot.traverse((object) => {
-			if ((object as THREE.Mesh).isMesh) this.applyMaterial(object as THREE.Mesh);
-		});
+		for (const { object: weapon } of this.weaponClones.values())
+			weapon.traverse((object) => {
+				if ((object as THREE.Mesh).isMesh) this.applyMaterial(object as THREE.Mesh);
+			});
 	}
 
 	private applyMaterial(mesh: THREE.Mesh) {
@@ -800,7 +807,14 @@ class PlayerModel {
 		if (id === this.weaponLoading) return;
 		this.weaponKey = id;
 		this.weaponSlot.clear();
+		this.weaponLoading = null;
 		if (!key || !id) return;
+		const ready = this.weaponClones.get(id);
+		if (ready) {
+			this.weaponSlot.matrix.copy(ready.offset);
+			this.weaponSlot.add(ready.object);
+			return;
+		}
 		this.weaponLoading = id;
 		void this.pack.weapon(key, skin).then((template) => {
 			if (this.weaponLoading !== id) return;
@@ -810,6 +824,7 @@ class PlayerModel {
 			weapon.traverse((object) => {
 				if ((object as THREE.Mesh).isMesh) this.applyMaterial(object as THREE.Mesh);
 			});
+			this.weaponClones.set(id, { object: weapon, offset: template.offset });
 			this.weaponSlot.matrix.copy(template.offset);
 			this.weaponSlot.add(weapon);
 		});
@@ -1056,7 +1071,7 @@ export class PlayerModels {
 	private models: PlayerModel[] = [];
 	private props: { root: THREE.Group; slot: THREE.Group; key: string | null }[] = [];
 	private shading: WorldShading | null = null;
-	private players: { side: Side; agent?: string; gloves?: ReplaySkin }[] = [];
+	private players: PlayerLook[] = [];
 	private colors: Record<Side, number> = { CT: 0xffffff, T: 0xffffff };
 	onChange: (() => void) | null = null;
 
@@ -1099,24 +1114,28 @@ export class PlayerModels {
 		};
 	}
 
-	setPlayers(
-		players: { side: Side; agent?: string; gloves?: ReplaySkin }[],
-		colors: Record<Side, number>
-	) {
-		for (const model of this.models) {
+	setPlayers(players: PlayerLook[], colors: Record<Side, number>) {
+		const before = this.players;
+		const old = this.models;
+		const sameColors = colors.CT === this.colors.CT && colors.T === this.colors.T;
+		this.players = players;
+		this.colors = colors;
+		this.models = players.map((player, i) => {
+			const last = before[i];
+			if (old[i] && last && sameColors && sameLook(last, player)) return old[i];
+			const { side, agent, gloves } = player;
+			const model = this.build(side, agent, gloves);
+			if (agent && this.pack.hasAgent(agent) && !this.pack.agentLoaded(agent))
+				void this.pack.loadAgent(agent).then((template) => {
+					if (template && this.models[i] === model) this.rebuild(i);
+				});
+			return model;
+		});
+		for (const model of old) {
+			if (this.models.includes(model)) continue;
 			this.root.remove(model.root);
 			model.dispose();
 		}
-		const current = players;
-		this.players = players;
-		this.colors = colors;
-		this.models = players.map(({ side, agent, gloves }, i) => {
-			if (agent && this.pack.hasAgent(agent))
-				void this.pack.loadAgent(agent).then((template) => {
-					if (template && this.players === current) this.rebuild(i);
-				});
-			return this.build(side, agent, gloves);
-		});
 	}
 
 	private build(side: Side, agent?: string, gloves?: ReplaySkin): PlayerModel {
@@ -1265,6 +1284,19 @@ export class PlayerModels {
 	}
 }
 
+type PlayerLook = { side: Side; agent?: string; gloves?: ReplaySkin };
+
+function sameLook(a: PlayerLook, b: PlayerLook): boolean {
+	return (
+		a.side === b.side &&
+		a.agent === b.agent &&
+		a.gloves?.item === b.gloves?.item &&
+		a.gloves?.paint === b.gloves?.paint &&
+		a.gloves?.wear === b.gloves?.wear &&
+		a.gloves?.seed === b.gloves?.seed
+	);
+}
+
 const GRENADE_MODELS: Record<GrenadeType, string> = {
 	smoke: 'smokegrenade',
 	flash: 'flashbang',
@@ -1282,6 +1314,23 @@ function makeTemplate(scene: THREE.Object3D): Template {
 		mesh.frustumCulled = false;
 	});
 	return { scene, materials };
+}
+
+/** Meshes of one model carry equal copies of its skeleton. One copy saves updates and uploads. */
+export function shareSkeletons(meshes: THREE.SkinnedMesh[]) {
+	const kept: THREE.Skeleton[] = [];
+	for (const mesh of meshes) {
+		const own = mesh.skeleton;
+		const same = kept.find(
+			(other) =>
+				other.bones.length === own.bones.length &&
+				other.bones.every(
+					(bone, i) => bone === own.bones[i] && other.boneInverses[i]!.equals(own.boneInverses[i]!)
+				)
+		);
+		if (same) mesh.skeleton = same;
+		else kept.push(own);
+	}
 }
 
 const HAND_MATERIAL = /\/glove_|bare_arm/;
