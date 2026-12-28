@@ -449,6 +449,7 @@ export class GameEffects {
 		this.fire(0);
 		this.blast(0);
 		this.muzzle(0);
+		this.impacts.warm();
 		const hidden: THREE.Object3D[] = [];
 		this.root.traverse((object) => {
 			if (object.visible) return;

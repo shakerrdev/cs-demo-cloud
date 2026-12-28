@@ -45,6 +45,7 @@ import {
 	placeMap,
 	radarTexture
 } from './map.ts';
+import { WarmDraws } from './warm-draws.ts';
 import { bakeSunShadow, type SunShadow } from './sun-shadow.ts';
 import type { MapPack, PackProgress, TextureQuality } from './cs2/pack.ts';
 import type { GameEffects } from './cs2/effects.ts';
@@ -73,6 +74,8 @@ export interface SceneFrame {
 	mode: CameraMode;
 	roofs: boolean;
 	xray?: boolean;
+	/** The next round, once it is loaded, so its players can be prepared. */
+	upcoming?: RoundReplay | null;
 }
 
 const background = new THREE.Color(0x0b0d10);
@@ -179,6 +182,8 @@ export class ReplayScene {
 	private modelsKey = '';
 	private modelsReady = false;
 	private modelsCompiling = false;
+	private warmDraws: WarmDraws;
+	private preparedRound: RoundReplay | null = null;
 	private started = performance.now();
 	private graphics: GraphicsSettings = defaultGraphics;
 	syncTiming = false;
@@ -253,6 +258,8 @@ export class ReplayScene {
 		const sun = new THREE.DirectionalLight(0xffffff, 1.7);
 		sun.position.set(0.45, 0.3, 1);
 		this.scene.add(sun, this.actors.root);
+		this.warmDraws = new WarmDraws(this.renderer, this.scene);
+		this.warmDraws.addLights();
 
 		const down = (event: PointerEvent) => {
 			this.pointer = { x: event.clientX, y: event.clientY, down: true };
@@ -534,12 +541,14 @@ export class ReplayScene {
 				if (this.mapObject) this.mapObject.visible = false;
 				this.models?.setShading(pack.characterShading);
 				this.modelsReady = false;
+				this.preparedRound = null;
 				void import('./cs2/effects.ts').then(async ({ GameEffects }) => {
 					if (this.pack !== pack) return;
 					const effects = new GameEffects();
 					effects.setShading(pack.characterShading);
 					const restore = effects.warm();
 					await this.compile(effects.root, pack.post.target);
+					await this.warmDraws.run(effects.root, pack.post.target, () => this.pack === pack);
 					restore();
 					if (this.pack !== pack) return effects.dispose();
 					this.effects = effects;
@@ -585,6 +594,7 @@ export class ReplayScene {
 				this.viewmodelKey = '';
 				models.setShading(this.pack?.characterShading ?? null);
 				this.modelsReady = false;
+				this.preparedRound = null;
 				this.scene.add(models.root);
 				this.round = -1;
 				this.dirty = true;
@@ -597,18 +607,45 @@ export class ReplayScene {
 	private async warmRound(replay: RoundReplay) {
 		const models = this.models;
 		const group = await models?.preload(replay);
-		if (!group || models !== this.models || !this.pack) return;
-		await this.compile(group, this.pack.post.target);
+		const pack = this.pack;
+		if (!group || models !== this.models || !pack) return;
+		await this.compile(group, pack.post.target);
+		await this.warmDraws.run(
+			group,
+			pack.post.target,
+			() => models === this.models && pack === this.pack
+		);
+	}
+
+	/** Builds the players who look different next round one at a time, between frames. */
+	private async prepareRound(replay: RoundReplay) {
+		const models = this.models;
+		const pack = this.pack;
+		if (!models || !pack || this.preparedRound === replay) return;
+		this.preparedRound = replay;
+		const valid = () =>
+			models === this.models && pack === this.pack && this.preparedRound === replay;
+		await models.loadLooks(replay.meta.players);
+		while (valid()) {
+			const built = models.prepareNext(replay.meta.players);
+			if (!built) break;
+			await this.compile(built, pack.post.target);
+			if (valid()) await this.warmDraws.run(built, pack.post.target, valid);
+			await new Promise((resolve) => setTimeout(resolve, 150));
+		}
 	}
 
 	/** Shows the player models only once their shaders are compiled, so the first frame doesn't freeze. */
 	private async prepareModels(models: PlayerModels, pack: MapPack) {
 		if (this.modelsReady || this.modelsCompiling || !models.active) return;
 		this.modelsCompiling = true;
+		const valid = () => models === this.models && pack === this.pack;
 		await this.compile(models.root, pack.post.target);
+		if (valid()) await this.warmDraws.run(models.root, pack.post.target, valid);
 		this.modelsCompiling = false;
-		this.modelsReady = models === this.models && pack === this.pack;
+		this.modelsReady = valid();
 		this.dirty = true;
+		if (this.modelsReady && this.replay) void this.warmRound(this.replay);
 	}
 
 	private async compile(
@@ -739,11 +776,12 @@ export class ReplayScene {
 			this.round = replay.meta.round;
 			this.actors.setPlayers(replay.meta.players);
 			this.models?.setPlayers(replay.meta.players, sideColors);
-			this.warmRound(replay);
+			if (this.modelsReady) void this.warmRound(replay);
 			this.updateHeightRange(replay);
 			this.dirty = true;
 		}
-		if (this.models && this.pack) this.prepareModels(this.models, this.pack);
+		if (this.models && this.pack) void this.prepareModels(this.models, this.pack);
+		if (this.modelsReady && frame.upcoming) void this.prepareRound(frame.upcoming);
 		if (this.framedMap !== (this.map?.name ?? '')) this.frame(replay);
 		if (mode !== this.mode) this.switchMode(mode);
 

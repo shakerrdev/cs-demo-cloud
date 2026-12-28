@@ -124,6 +124,7 @@
 
 	let round = $state(1);
 	let replay = $state.raw<RoundReplay | null>(null);
+	let upcoming: RoundReplay | null = null;
 	const ROUND_SECONDS = $derived(replay?.meta.timing?.roundSeconds ?? config.viewer.roundSeconds);
 	const BOMB_SECONDS = $derived(replay?.meta.timing?.bombSeconds ?? config.viewer.bombSeconds);
 	let loading = $state(true);
@@ -756,7 +757,11 @@
 						: startOf(next);
 				loading = false;
 				if (rounds.some((r) => r.number === number + 1))
-					loadRound(demoId, version, number + 1).catch(() => {});
+					loadRound(demoId, version, number + 1)
+						.then((following) => {
+							if (number === round) upcoming = following;
+						})
+						.catch(() => {});
 			})
 			.catch((cause: Error) => {
 				if (number !== round) return;
@@ -966,7 +971,8 @@
 						focus,
 						mode: cameraMode,
 						roofs,
-						xray: xrayOn
+						xray: xrayOn,
+						upcoming
 					});
 					scene3d.frameDone(now, drawn && playing);
 					if (perfOpen && renderScale !== scene3d.renderScale) renderScale = scene3d.renderScale;
