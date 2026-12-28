@@ -116,6 +116,7 @@ export class MapPack {
 	private queue: TextureJob[] = [];
 	private active = 0;
 	private previewPending = 0;
+	private building = true;
 	private textures = new Set<THREE.Texture>();
 	private uploader: TextureUploader;
 	private materials = new Set<THREE.Material>();
@@ -174,7 +175,12 @@ export class MapPack {
 			);
 
 		const pack = new MapPack(base, version, manifest, support, quality, textureUploader(renderer));
-		await pack.build(onProgress);
+		try {
+			await pack.build(onProgress);
+		} catch (error) {
+			pack.dispose();
+			throw error;
+		}
 		return pack;
 	}
 
@@ -187,17 +193,25 @@ export class MapPack {
 		this.requestSky();
 		this.requestPostProcess();
 
-		for (const world of manifest.worlds) {
+		const report = () => onProgress?.(this.progress);
+		this.onTexture = () => {
+			report();
+			this.onChange?.();
+		};
+
+		const loading = manifest.worlds.map((world) => {
 			const setup = createWorldShading(manifest, world, this.shared);
 			this.requestWorldTextures(world, setup);
-			const group = await this.loadModel(world, setup);
-			const loaded = { world, group, setup };
+			return this.loadModel(world, setup).then((group) => ({ world, group, setup }));
+		});
+		this.pump();
+		for (const loaded of await Promise.all(loading)) {
 			this.worlds.push(loaded);
-			if (world.kind === 'skybox') {
+			if (loaded.world.kind === 'skybox') {
 				if (!this.skyboxWorld) this.skyboxWorld = loaded;
-				this.skyboxScene?.add(group);
+				this.skyboxScene?.add(loaded.group);
 			} else {
-				this.main.add(group);
+				this.main.add(loaded.group);
 			}
 		}
 
@@ -205,13 +219,10 @@ export class MapPack {
 		this.post.setTonemap(manifest.postProcess?.tonemap ?? null, exposure);
 		this.post.setBloom(manifest.postProcess?.bloom ?? null);
 
-		const report = () => onProgress?.(this.progress);
-		this.onTexture = () => {
-			report();
-			this.onChange?.();
-		};
-		report();
+		this.building = false;
 		this.pump();
+		this.updateProgress();
+		report();
 	}
 
 	private onTexture: () => void = () => {};
@@ -319,7 +330,10 @@ export class MapPack {
 			}
 			if (job.priority <= PREVIEW_PRIORITY) this.previewPending++;
 		}
-		if (target) job.targets.push(target);
+		if (!target) return;
+		job.targets.push(target);
+		const loaded = job.texture ?? job.low?.texture;
+		if (loaded) target.value = loaded;
 	}
 
 	private apply(job: TextureJob, texture: THREE.Texture) {
@@ -468,18 +482,22 @@ export class MapPack {
 					this.active--;
 					job.done = true;
 					this.progress.texturesLoaded++;
-					if (job.priority <= PREVIEW_PRIORITY && --this.previewPending === 0)
-						this.progress.preview = true;
-					if (!this.queue.length && this.active === 0) {
-						this.progress.ready = true;
-						this.progress.preview = true;
-					}
+					if (job.priority <= PREVIEW_PRIORITY) this.previewPending--;
+					this.updateProgress();
 					if (!this.abort.signal.aborted) {
 						this.onTexture();
 						this.pump();
 					}
 				});
 		}
+	}
+
+	/** Textures arrive while the models still load, so nothing counts as done before those are in. */
+	private updateProgress() {
+		if (this.building) return;
+		const ready = !this.queue.length && this.active === 0;
+		if (ready) this.progress.ready = true;
+		if (ready || this.previewPending === 0) this.progress.preview = true;
 	}
 
 	update(camera: THREE.PerspectiveCamera, time: number) {
