@@ -334,6 +334,10 @@ export class ImpactEffects {
 		return puff;
 	}
 
+	warm() {
+		this.puff(0);
+	}
+
 	dispose() {
 		this.decals.geometry.dispose();
 		this.decals.material.dispose();

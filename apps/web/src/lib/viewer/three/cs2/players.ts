@@ -527,6 +527,7 @@ export class PlayerPack {
 			const extras = (mesh.material as THREE.Material).userData as MaterialExtras;
 			mesh.userData.extras = extras;
 			mesh.frustumCulled = false;
+			skipBounds(mesh);
 			if (extras.vmat?.Name.includes('/sticker_gaps')) mesh.visible = false;
 		});
 		const offset = new THREE.Matrix4()
@@ -697,6 +698,7 @@ class PlayerModel {
 			const ghost = new THREE.SkinnedMesh(mesh.geometry, this.ghostMaterial);
 			ghost.bind(mesh.skeleton, mesh.bindMatrix);
 			ghost.frustumCulled = false;
+			skipBounds(ghost);
 			ghost.renderOrder = 3;
 			mesh.parent?.add(ghost);
 			this.ghosts.push(ghost);
@@ -1069,6 +1071,7 @@ export class PlayerModels {
 	readonly viewmodel: Viewmodel | null;
 	private pack: PlayerPack;
 	private models: PlayerModel[] = [];
+	private spares: { player: PlayerLook; index: number; model: PlayerModel }[] = [];
 	private props: { root: THREE.Group; slot: THREE.Group; key: string | null }[] = [];
 	private shading: WorldShading | null = null;
 	private players: PlayerLook[] = [];
@@ -1088,6 +1091,7 @@ export class PlayerModels {
 		this.shading = shading;
 		this.pack.setShading(shading);
 		for (const model of this.models) model.setShading(shading);
+		for (const { model } of this.spares) model.setShading(shading);
 		this.viewmodel?.setShading();
 	}
 
@@ -1123,6 +1127,8 @@ export class PlayerModels {
 		this.models = players.map((player, i) => {
 			const last = before[i];
 			if (old[i] && last && sameColors && sameLook(last, player)) return old[i];
+			const spare = this.takeSpare(i, player);
+			if (spare) return spare;
 			const { side, agent, gloves } = player;
 			const model = this.build(side, agent, gloves);
 			if (agent && this.pack.hasAgent(agent) && !this.pack.agentLoaded(agent))
@@ -1131,11 +1137,48 @@ export class PlayerModels {
 				});
 			return model;
 		});
-		for (const model of old) {
-			if (this.models.includes(model)) continue;
-			this.root.remove(model.root);
-			model.dispose();
+		old.forEach((model, index) => {
+			if (this.models.includes(model)) return;
+			model.root.visible = false;
+			const player = before[index];
+			if (player && sameColors) this.spares.push({ player, index, model });
+			else this.discard(model);
+		});
+		while (this.spares.length > MAX_SPARES) this.discard(this.spares.shift()!.model);
+	}
+
+	private discard(model: PlayerModel) {
+		this.root.remove(model.root);
+		model.dispose();
+	}
+
+	private takeSpare(index: number, player: PlayerLook): PlayerModel | null {
+		const at = this.spares.findIndex(
+			(spare) => spare.index === index && sameLook(spare.player, player)
+		);
+		return at < 0 ? null : this.spares.splice(at, 1)[0]!.model;
+	}
+
+	async loadLooks(players: PlayerLook[]) {
+		await Promise.all(
+			players.map(({ agent }) =>
+				agent && this.pack.hasAgent(agent) ? this.pack.loadAgent(agent) : null
+			)
+		);
+	}
+
+	/** Builds one model that the given players need and that doesn't exist yet. */
+	prepareNext(players: PlayerLook[]): THREE.Object3D | null {
+		for (const [index, player] of players.entries()) {
+			const current = this.players[index];
+			if (current && sameLook(current, player)) continue;
+			if (this.spares.some((spare) => spare.index === index && sameLook(spare.player, player)))
+				continue;
+			const model = this.build(player.side, player.agent, player.gloves);
+			this.spares.push({ player, index, model });
+			return model.root;
 		}
+		return null;
 	}
 
 	private build(side: Side, agent?: string, gloves?: ReplaySkin): PlayerModel {
@@ -1201,6 +1244,7 @@ export class PlayerModels {
 				}
 			}
 		});
+		for (const key of ALWAYS_LOADED) wanted.set(key, { key, skin: null });
 		const loaded = await Promise.all(
 			[...wanted.values()].map(({ key, skin }) => this.pack.weapon(key, skin))
 		);
@@ -1279,10 +1323,13 @@ export class PlayerModels {
 
 	dispose() {
 		for (const model of this.models) model.dispose();
+		for (const { model } of this.spares) model.dispose();
 		this.viewmodel?.dispose();
 		this.pack.dispose();
 	}
 }
+
+const MAX_SPARES = 10;
 
 type PlayerLook = { side: Side; agent?: string; gloves?: ReplaySkin };
 
@@ -1297,6 +1344,16 @@ function sameLook(a: PlayerLook, b: PlayerLook): boolean {
 	);
 }
 
+const ALWAYS_LOADED = [
+	'smokegrenade',
+	'flashbang',
+	'hegrenade',
+	'molotov',
+	'incgrenade',
+	'decoy',
+	'c4'
+];
+
 const GRENADE_MODELS: Record<GrenadeType, string> = {
 	smoke: 'smokegrenade',
 	flash: 'flashbang',
@@ -1305,6 +1362,15 @@ const GRENADE_MODELS: Record<GrenadeType, string> = {
 	decoy: 'decoy'
 };
 
+/**
+ * three.js poses every vertex on the CPU to find the bounds of a new skinned mesh. Meshes that are
+ * never culled only use them for the drawing order, so a fixed sphere does. Clones copy it.
+ */
+function skipBounds(mesh: THREE.Mesh) {
+	const skinned = mesh as THREE.SkinnedMesh;
+	if (skinned.isSkinnedMesh) skinned.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
+}
+
 function makeTemplate(scene: THREE.Object3D): Template {
 	const materials = new Map<THREE.Mesh, MaterialExtras>();
 	scene.traverse((object) => {
@@ -1312,6 +1378,7 @@ function makeTemplate(scene: THREE.Object3D): Template {
 		if (!mesh.isMesh) return;
 		materials.set(mesh, (mesh.material as THREE.Material).userData as MaterialExtras);
 		mesh.frustumCulled = false;
+		skipBounds(mesh);
 	});
 	return { scene, materials };
 }
