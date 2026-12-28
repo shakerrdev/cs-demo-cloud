@@ -46,6 +46,7 @@ import { gameBuild } from './steam.ts';
 import { run, Vrf } from './vrf.ts';
 import { parseVtex } from './vtex.ts';
 import { Vpk } from './vpk.ts';
+import { unpackAddon } from './workshop.ts';
 import type { Tools } from './tools.ts';
 
 export const EXPORTER_VERSION = '1';
@@ -184,7 +185,7 @@ export class PackBuilder {
 	}
 
 	private uniqueName(folder: string, path: string): string {
-		const stem = basename(path).replace(/\.vtex(_c)?$/, '');
+		const stem = packFileStem(path);
 		let name = `${folder}/${stem}.cstx`;
 		for (let i = 2; this.names.has(name); i++) name = `${folder}/${stem}_${i}.cstx`;
 		this.names.add(name);
@@ -473,11 +474,33 @@ async function envMapsFrom(
 	};
 }
 
+// Source 2 Viewer starts another .bin after about 1 GB, so big maps have several buffers.
+export async function readBuffers(gltf: Gltf, folder: string): Promise<Uint8Array> {
+	const buffers = (gltf.buffers as { uri?: string; byteLength: number }[] | undefined) ?? [];
+	if (!buffers.length) throw new Error('The glTF has no buffer');
+	const offsets: number[] = [];
+	let total = 0;
+	for (const buffer of buffers) {
+		offsets.push(total);
+		total += Math.ceil(buffer.byteLength / 4) * 4;
+	}
+	const bin = new Uint8Array(total);
+	for (const [i, buffer] of buffers.entries()) {
+		if (!buffer.uri) throw new Error(`The glTF buffer ${i} has no file`);
+		const data = await readFile(join(folder, decodeURIComponent(buffer.uri)));
+		bin.set(data.subarray(0, buffer.byteLength), offsets[i]!);
+	}
+	for (const view of gltf.bufferViews) {
+		view.byteOffset = (view.byteOffset ?? 0) + offsets[view.buffer]!;
+		view.buffer = 0;
+	}
+	gltf.buffers = [{ byteLength: total }];
+	return bin;
+}
+
 async function prepareGltf(gltfPath: string, processed: string, lightmapUvScale: number | null) {
 	const gltf = JSON.parse(await readFile(gltfPath, 'utf8')) as Gltf;
-	const binName = (gltf.buffers as { uri?: string }[] | undefined)?.[0]?.uri;
-	if (!binName) throw new Error('The glTF has no buffer');
-	const bin = await readFile(join(dirname(gltfPath), decodeURIComponent(binName)));
+	const bin = await readBuffers(gltf, dirname(gltfPath));
 	const result = processWorldGltf(gltf, bin, lightmapUvScale);
 	const repacked = repackBuffers(gltf, bin);
 	const binPath = processed.replace(/\.gltf$/, '.bin');
@@ -845,6 +868,12 @@ async function openSearchPaths(csgo: string): Promise<Vpk[]> {
 	return vpks;
 }
 
+export function packFileStem(path: string): string {
+	return basename(path)
+		.replace(/\.vtex(_c)?$/, '')
+		.replace(/[^A-Za-z0-9_.-]/g, '_');
+}
+
 export function worldPathIn(vpk: Vpk, map: string): string {
 	const own = `maps/${map}/world.vwrld_c`;
 	if (vpk.has(own)) return own;
@@ -866,9 +895,15 @@ export async function exportMap(options: ExportOptions): Promise<{ pack: string;
 	const packPath = join(options.outDir, `${map}.zip`);
 	const partPath = join(options.workDir, `${map}.zip`);
 
-	const vrf = new Vrf(options.tools.vrf, join(csgo, 'gameinfo.gi'));
-	const mapVpk = await Vpk.open(mapVpkPath);
+	const outer = await Vpk.open(mapVpkPath);
+	const addon = await unpackAddon(outer, map, csgo, options.workDir).catch(async (error) => {
+		await outer.close();
+		throw error;
+	});
+	const vrf = new Vrf(options.tools.vrf, addon?.gameinfo ?? join(csgo, 'gameinfo.gi'));
+	const mapVpk = addon ? await Vpk.open(addon.mapVpk) : outer;
 	const shared = await openSearchPaths(csgo);
+	if (addon) shared.unshift(outer);
 	const opened: Vpk[] = [mapVpk, ...shared];
 	const pack = new PackBuilder(partPath, log, options.maxTextureSize);
 
@@ -887,7 +922,9 @@ export async function exportMap(options: ExportOptions): Promise<{ pack: string;
 		for (const reference of main.entities.filter((e) => className(e) === 'skybox_reference')) {
 			const target = text(reference, 'targetmapname');
 			if (!target) continue;
-			const vpkPath = join(csgo, target.replace(/\.vmap$/, '.vpk'));
+			const file = target.replace(/\.vmap$/, '.vpk');
+			const own = addon ? join(addon.folder, file) : null;
+			const vpkPath = own && existsSync(own) ? own : join(csgo, file);
 			if (!existsSync(vpkPath)) {
 				log(`  3D skybox ${target} is not installed`);
 				continue;

@@ -316,7 +316,7 @@ const UNSIGNED_INT = 5125;
 const UNSIGNED_SHORT = 5123;
 
 function align4(value: number): number {
-	return (value + 3) & ~3;
+	return Math.ceil(value / 4) * 4;
 }
 
 class BufferOut {
