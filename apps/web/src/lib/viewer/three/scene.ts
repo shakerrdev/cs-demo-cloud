@@ -868,6 +868,12 @@ export class ReplayScene {
 		renderer.setClearColor(0x000000, 1);
 		pack.main.visible = this.debug.world;
 		pack.post.setCompactColor(this.debug.compactColor);
+		profiler.gpuBegin('player shadows');
+		pack.renderPlayerShadows(
+			renderer,
+			this.debug.shadows && this.debug.models ? (this.models?.casters() ?? []) : [],
+			this.camera.position
+		);
 		profiler.gpuBegin('skybox');
 		if (pack.skyboxScene && this.debug.world) {
 			renderer.setRenderTarget(pack.post.skyTarget);
@@ -886,6 +892,7 @@ export class ReplayScene {
 		if (viewmodel) {
 			profiler.gpuBegin('viewmodel');
 			renderer.clearDepth();
+			if (this.pov !== null) pack.hidePlayerShadow(this.pov);
 			renderer.render(viewmodel.scene, viewmodel.camera);
 		}
 		profiler.gpuBegin('post');

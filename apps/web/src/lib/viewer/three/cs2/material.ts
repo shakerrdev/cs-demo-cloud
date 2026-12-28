@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { MAX_TEXTURES, samplerCount } from './player-shadows.ts';
 import { fragmentShader, vertexShader } from './shader.ts';
 
 export interface Vmat {
@@ -588,6 +589,16 @@ export function createCs2Material(
 			: shader === 'csgo_character' || shader === 'csgo_weapon'
 				? 'normalTex.a'
 				: 'normalTex.b';
+	const painted = paint || glove;
+	if (
+		world.defines.WORLD_PLAYER_SHADOWS &&
+		!unlit &&
+		!mod2x &&
+		(painted || samplerCount(defines) < MAX_TEXTURES)
+	) {
+		defines.PLAYER_SHADOWS = 1;
+		if (shader !== 'csgo_character' && shader !== 'csgo_weapon') defines.PLAYER_AO = 1;
+	}
 	const material = new THREE.ShaderMaterial({
 		name: vmat.Name,
 		glslVersion: THREE.GLSL3,

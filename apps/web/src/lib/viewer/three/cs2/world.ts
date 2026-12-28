@@ -211,6 +211,7 @@ export function createWorldShading(
 
 	if (manifest.fog?.cubemap && manifest.sky) defines.FOG_CUBE = 1;
 	if (manifest.fog?.gradient) defines.FOG_GRADIENT = 1;
+	if (world.kind === 'world') defines.WORLD_PLAYER_SHADOWS = 1;
 
 	const mask = new THREE.Vector4(0, 0, 0, 0);
 	if (sun && sun.shadowChannel >= 0 && sun.shadowChannel < 4)

@@ -42,6 +42,7 @@ import {
 import type { TextureQuality } from './pack.ts';
 import { Viewmodel, type PovPose } from './viewmodel.ts';
 import { PaintBaker, needsBake } from './bake.ts';
+import { AO_BONES, type ShadowCaster } from './player-shadows.ts';
 import { RAGDOLL_BONES, Ragdoll } from './ragdoll.ts';
 
 const BASE = '/maps/3d/players';
@@ -619,6 +620,8 @@ class PlayerModel {
 	private model: THREE.Object3D;
 	private meshes: THREE.SkinnedMesh[];
 	private ghosts: THREE.SkinnedMesh[] = [];
+	private aoBones: (THREE.Object3D | undefined)[];
+	posed = false;
 	private ghostMaterial: THREE.MeshBasicMaterial;
 	private mixer: THREE.AnimationMixer;
 	private actions = new Map<string, THREE.AnimationAction>();
@@ -697,6 +700,7 @@ class PlayerModel {
 			const bone = this.model.getObjectByName(name) as THREE.Bone | undefined;
 			if (bone) this.spine.push(bone);
 		}
+		this.aoBones = AO_BONES.map((name) => this.model.getObjectByName(name));
 		this.wpn = this.model.getObjectByName('wpn') ?? null;
 		this.handR = this.model.getObjectByName('hand_R') ?? null;
 		const ragdollBones = RAGDOLL_BONES.map((name) => this.model.getObjectByName(name));
@@ -811,12 +815,13 @@ class PlayerModel {
 		});
 	}
 
-	update(replay: RoundReplay, tick: number, player: PlayerState, visible: boolean, ghost: boolean) {
+	update(replay: RoundReplay, tick: number, player: PlayerState, hidden: boolean, ghost: boolean) {
 		const kill = player.alive
 			? undefined
 			: replay.meta.kills.find((k) => k.victim === player.index && k.tick <= tick);
-		this.root.visible = visible && (player.alive || kill !== undefined);
-		if (!this.root.visible) return;
+		this.posed = player.present && (player.alive || kill !== undefined);
+		this.root.visible = this.posed && !hidden;
+		if (!this.posed) return;
 		for (const mesh of this.ghosts)
 			mesh.visible = ghost && player.alive && !this.hiddenHands.has(mesh.geometry);
 
@@ -859,6 +864,23 @@ class PlayerModel {
 		}
 		this.root.updateMatrixWorld(true);
 		if (player.alive) this.aim(player);
+	}
+
+	caster(index: number): ShadowCaster {
+		return {
+			index,
+			root: this.root,
+			bones: this.aoBones,
+			withoutGhosts: (draw) => {
+				const visible = this.root.visible;
+				const ghosts = this.ghosts.map((mesh) => mesh.visible);
+				this.root.visible = true;
+				for (const mesh of this.ghosts) mesh.visible = false;
+				draw();
+				this.root.visible = visible;
+				this.ghosts.forEach((mesh, i) => (mesh.visible = ghosts[i]!));
+			}
+		};
 	}
 
 	private ragdoll(kill: ReplayKill, player: PlayerState): Ragdoll | null {
@@ -1126,8 +1148,13 @@ export class PlayerModels {
 		this.root.visible = this.active;
 		if (!this.active) return;
 		players.forEach((player, i) => {
-			this.models[i]?.update(replay, tick, player, player.present && i !== pov, ghosts);
+			this.models[i]?.update(replay, tick, player, i === pov, ghosts);
 		});
+	}
+
+	casters(): ShadowCaster[] {
+		if (!this.active) return [];
+		return this.models.flatMap((model, i) => (model.posed ? [model.caster(i)] : []));
 	}
 
 	async preload(replay: RoundReplay): Promise<THREE.Group | null> {
