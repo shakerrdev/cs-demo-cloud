@@ -8,7 +8,8 @@ const COLUMNS = 4;
 const ROWS = 3;
 const TILE = 512;
 const RADIUS = 80;
-const MAX_DISTANCE = 5000;
+const MAX_DISTANCE = 3000;
+const SHADOW_LENGTH = 600;
 export const MAX_TEXTURES = 16;
 
 export interface ShadowCaster {
@@ -116,6 +117,9 @@ export class PlayerShadows {
 		colorWrite: false
 	});
 	private center = new THREE.Vector3();
+	private reach = new THREE.Sphere(new THREE.Vector3(), SHADOW_LENGTH / 2 + RADIUS);
+	private frustum = new THREE.Frustum();
+	private matrix = new THREE.Matrix4();
 	private indices: number[] = [];
 	private swapped: { mesh: THREE.Mesh; material: THREE.Material | THREE.Material[] }[] = [];
 
@@ -137,8 +141,11 @@ export class PlayerShadows {
 		renderer: THREE.WebGLRenderer,
 		casters: ShadowCaster[],
 		toSun: THREE.Vector3,
-		viewer: THREE.Vector3
+		viewer: THREE.Camera
 	) {
+		this.frustum.setFromProjectionMatrix(
+			this.matrix.multiplyMatrices(viewer.projectionMatrix, viewer.matrixWorldInverse)
+		);
 		const target = this.target;
 		target.viewport.set(0, 0, target.width, target.height);
 		renderer.setRenderTarget(target);
@@ -152,7 +159,9 @@ export class PlayerShadows {
 			const [left, right, pelvis, chest] = caster.bones;
 			if (!pelvis) continue;
 			this.center.setFromMatrixPosition(pelvis.matrixWorld);
-			if (this.center.distanceTo(viewer) > MAX_DISTANCE) continue;
+			if (this.center.distanceTo(viewer.position) > MAX_DISTANCE) continue;
+			this.reach.center.copy(this.center).addScaledVector(toSun, -SHADOW_LENGTH / 2);
+			if (!this.frustum.intersectsSphere(this.reach)) continue;
 			slots[count]!.set(this.center.x, this.center.y, this.center.z, 1);
 			[left, right, pelvis, chest].forEach((bone, i) => {
 				const e = (bone ?? pelvis).matrixWorld.elements;

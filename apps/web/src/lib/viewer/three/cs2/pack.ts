@@ -70,6 +70,12 @@ export interface PackProgress {
 }
 
 const PREVIEW_PRIORITY = 1;
+const LARGE_BYTES = 48 * 1024 * 1024;
+
+/** Browsers don't keep files this large in their normal cache. HDR data barely compresses. */
+function tooLargeForCache(ref: PackTextureRef): boolean {
+	return ref.format === 'bc6h' && ref.bytes > LARGE_BYTES;
+}
 
 interface LoadedWorld {
 	world: PackWorld;
@@ -466,7 +472,11 @@ export class MapPack {
 		while (this.active < CONCURRENT_DOWNLOADS && this.queue.length) {
 			const job = this.queue.shift()!;
 			this.active++;
-			fetchPackTexture(this.url(job.file), this.abort.signal)
+			fetchPackTexture(
+				this.url(job.file),
+				this.abort.signal,
+				job.file === job.ref.file && tooLargeForCache(job.ref)
+			)
 				.then((packed) => {
 					if (this.abort.signal.aborted) return;
 					this.uploader.add(
@@ -540,7 +550,7 @@ export class MapPack {
 	renderPlayerShadows(
 		renderer: THREE.WebGLRenderer,
 		casters: ShadowCaster[],
-		viewer: THREE.Vector3
+		viewer: THREE.Camera
 	) {
 		const toSun = this.characterShading?.uniforms.uSunDir?.value as THREE.Vector3 | undefined;
 		if (toSun) this.playerShadows.render(renderer, casters, toSun, viewer);
