@@ -4,6 +4,7 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import type { MapPackManifest, PackTextureRef, PackWorld } from '@cs-demo-cloud/replay';
 import { createCs2Material, type MaterialExtras, type WorldShading } from './material.ts';
 import { PostProcess, createSkyMesh } from './post.ts';
+import { PlayerShadows, playerShadowUniforms, type ShadowCaster } from './player-shadows.ts';
 import { DepthPrepass } from './prepass.ts';
 import {
 	createTexture,
@@ -124,6 +125,7 @@ export class MapPack {
 	private skyboxWorld: LoadedWorld | null = null;
 	private quality: Exclude<TextureQuality, 'auto'>;
 	private prepass: DepthPrepass | null = null;
+	private playerShadows: PlayerShadows;
 
 	private constructor(
 		base: string,
@@ -149,8 +151,10 @@ export class MapPack {
 			uCameraWorld: { value: new THREE.Vector3() },
 			uCutZ: { value: 1e9 },
 			uTime: { value: 0 },
+			...playerShadowUniforms(),
 			...fogUniforms(manifest, fogBlurMip(manifest))
 		};
+		this.playerShadows = new PlayerShadows(this.shared);
 		(this.skyboxScene ?? this.main).add(this.sky);
 	}
 
@@ -533,6 +537,19 @@ export class MapPack {
 		this.prepass.render(renderer, camera);
 	}
 
+	renderPlayerShadows(
+		renderer: THREE.WebGLRenderer,
+		casters: ShadowCaster[],
+		viewer: THREE.Vector3
+	) {
+		const toSun = this.characterShading?.uniforms.uSunDir?.value as THREE.Vector3 | undefined;
+		if (toSun) this.playerShadows.render(renderer, casters, toSun, viewer);
+	}
+
+	hidePlayerShadow(index: number) {
+		this.playerShadows.hide(index);
+	}
+
 	setCutZ(z: number) {
 		this.shared.uCutZ!.value = z;
 	}
@@ -547,6 +564,7 @@ export class MapPack {
 			setup.dispose();
 		}
 		this.prepass?.dispose();
+		this.playerShadows.dispose();
 		this.sky.geometry.dispose();
 		this.sky.material.dispose();
 		this.post.dispose();

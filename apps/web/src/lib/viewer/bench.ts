@@ -24,6 +24,7 @@ export const benchCases: BenchCase[] = [
 	{ name: 'bloom off', debug: { bloom: false } },
 	{ name: 'no map', debug: { world: false } },
 	{ name: 'no player models', debug: { models: false } },
+	{ name: 'no player shadows', debug: { shadows: false } },
 	{ name: 'no x-ray ghosts', debug: { ghosts: false } },
 	{ name: 'no viewmodel', debug: { viewmodel: false } },
 	{ name: 'no effects', debug: { effects: false } },

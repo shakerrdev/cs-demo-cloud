@@ -1,5 +1,6 @@
 import { skinPaintGlsl } from './skin-paint';
 import { glovePaintGlsl } from './glove-paint.ts';
+import { playerShadowGlsl } from './player-shadows.ts';
 import { GRID_OVERFLOW, GRID_SLOTS, GRID_WIDTH } from './volume-grid.ts';
 
 export const MAX_PROBE_VOLUMES = 128;
@@ -196,6 +197,10 @@ int gridSlot(sampler2D grid, int cell, int slot) {
 	vec4 v = texelFetch(grid, ivec2(t % ${GRID_WIDTH}, t / ${GRID_WIDTH}), 0);
 	return int(v[slot % 4] + 0.5) - 1;
 }
+#endif
+
+#ifdef PLAYER_SHADOWS
+${playerShadowGlsl}
 #endif
 
 #ifdef FOG_CUBE
@@ -644,8 +649,16 @@ void main() {
 #endif
 
 	float sunVisibility = saturate1(1.0 - dot(shadowTexel, uSunShadowMask));
-	vec3 sunLight = uSunColor * sunVisibility;
 	float nDotL = max(dot(normal, uSunDir), 0.0);
+#ifdef PLAYER_SHADOWS
+	if (sunVisibility > 0.0 && nDotL > 0.0) sunVisibility *= playerSunlight(vPosition, geometricNormal);
+	#ifdef PLAYER_AO
+	float occlusion = playerOcclusion(vPosition, geometricNormal);
+	indirect *= occlusion;
+	specularOcclusion *= occlusion;
+	#endif
+#endif
+	vec3 sunLight = uSunColor * sunVisibility;
 	vec3 directDiffuse = nDotL * sunLight;
 	vec3 directSpecular = sunSpecular(normal, view, uSunDir, max(roughness, 0.04), specularColor) * sunLight * uSunSpecular;
 

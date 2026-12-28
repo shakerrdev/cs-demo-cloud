@@ -8,6 +8,7 @@ export interface GraphicsSettings {
 export interface DebugToggles {
 	world: boolean;
 	models: boolean;
+	shadows: boolean;
 	ghosts: boolean;
 	viewmodel: boolean;
 	effects: boolean;
@@ -20,6 +21,7 @@ export interface DebugToggles {
 export const defaultDebug: DebugToggles = {
 	world: true,
 	models: true,
+	shadows: true,
 	ghosts: true,
 	viewmodel: true,
 	effects: true,
