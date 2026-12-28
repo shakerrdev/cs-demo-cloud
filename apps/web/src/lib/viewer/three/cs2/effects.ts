@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ReplayEffect, RoundReplay, SmokeVolume } from '@cs-demo-cloud/replay';
 import type { PlayerState } from '../../frame.ts';
+import { FIELD_RANGE, fractalNoise, smokeField } from './smoke-field.ts';
 import { ImpactEffects } from './impacts.ts';
 import { GrenadeTrails } from './trails.ts';
 import type { WorldShading } from './material.ts';
@@ -9,10 +10,10 @@ const SMOKE_RADIUS = 150;
 const SMOKE_HEIGHT = 160;
 const SMOKE_BLOOM = 1.2;
 const SMOKE_FADE = 2.5;
-const SMOKE_SLICES = 14;
+const SMOKE_SLICES = 28;
 const SMOKE_TINT = new THREE.Vector3(0.93, 0.95, 1);
 const FIRE_RADIUS = 125;
-const FIRE_FLAMES = 28;
+const FIRE_FLAMES = 48;
 const FIRE_GROW = 1.4;
 const TRACER_SPEED = 7000;
 const TRACER_LENGTH = 260;
@@ -82,6 +83,7 @@ uniform float uGrowth;
 uniform float uSpread;
 uniform float uHasVolume;
 uniform highp sampler3D uVolume;
+uniform highp sampler3D uNoise;
 uniform vec3 uVolumeMin;
 uniform vec3 uVolumeSize;
 uniform float uFade;
@@ -89,8 +91,8 @@ uniform float uSeed;
 uniform float uTime;
 uniform vec3 uLight;
 uniform vec3 uShadow;
+uniform vec3 uToLight;
 out vec4 outColor;
-${noise}
 vec2 boxHit(vec3 ro, vec3 rd) {
 	vec3 inv = 1.0 / rd;
 	vec3 t0 = (-vec3(1.0) - ro) * inv;
@@ -99,32 +101,26 @@ vec2 boxHit(vec3 ro, vec3 rd) {
 	vec3 hi = max(t0, t1);
 	return vec2(max(max(lo.x, lo.y), lo.z), min(min(hi.x, hi.y), hi.z));
 }
-float volumeDensity(vec3 q) {
-	vec3 p = q * uRadii;
-	vec3 uvw = (uCenter + p - uVolumeMin) / uVolumeSize;
-	vec2 cell = texture(uVolume, uvw).rg;
-	float fill = smoothstep(0.04, 0.4, cell.r) * smoothstep(-0.12, 0.0, cell.g - 1.0 + uSpread);
-	if (fill <= 0.0) return 0.0;
+float cloud(vec3 p, float edge, float growth) {
 	vec3 drift = vec3(uSeed, uSeed * 1.7, uTime * 0.05);
-	float lumps = fbm(p * 0.011 + drift);
-	float body = smoothstep(0.18, 0.5, fill * (0.45 + 0.75 * lumps));
-	if (body <= 0.0) return 0.0;
-	float detail = fbm(p * 0.032 - drift * 2.3);
-	return body * clamp(0.15 + 1.25 * detail * detail + 0.4 * body, 0.0, 1.6);
+	float lumps = texture(uNoise, (p * 0.011 + drift) * 0.25).r;
+	float inside = growth - edge + (lumps - 0.47) * 0.75;
+	if (inside <= -0.1) return 0.0;
+	float detail = texture(uNoise, (p * 0.034 - drift * 2.3) * 0.25).r;
+	inside += (detail - 0.47) * 0.3;
+	return smoothstep(0.0, 0.16, inside) * (0.55 + 0.9 * detail);
 }
 float density(vec3 q) {
-	if (uHasVolume > 0.5) return volumeDensity(q);
-	float shape = length(q * vec3(1.0, 1.0, 0.95) - vec3(0.0, 0.0, -0.12));
-	if (shape >= uGrowth || q.z < -0.92) return 0.0;
 	vec3 p = q * uRadii;
-	vec3 drift = vec3(uSeed, uSeed * 1.7, uTime * 0.05);
-	float lumps = fbm(p * 0.011 + drift);
-	float edge = uGrowth * (0.55 + 0.45 * lumps) - shape;
-	if (edge <= 0.0) return 0.0;
-	float body = smoothstep(0.0, 0.22, edge);
-	float detail = fbm(p * 0.032 - drift * 2.3);
-	float floorCut = smoothstep(-0.92, -0.8, q.z);
-	return body * floorCut * clamp(0.15 + 1.25 * detail * detail + 0.4 * body, 0.0, 1.6);
+	if (uHasVolume > 0.5) {
+		vec2 cell = texture(uVolume, (uCenter + p - uVolumeMin) / uVolumeSize).rg;
+		float open = smoothstep(0.04, 0.4, cell.r);
+		if (open <= 0.0) return 0.0;
+		return open * cloud(p, (1.0 - cell.g) * ${FIELD_RANGE}, uSpread);
+	}
+	if (q.z < -0.92) return 0.0;
+	float shape = length(q - vec3(0.0, 0.0, -0.12));
+	return cloud(p, shape * 1.2, uGrowth) * smoothstep(-0.92, -0.8, q.z);
 }
 void main() {
 	vec3 rdWorld = normalize(vWorld - uCamera);
@@ -137,10 +133,10 @@ void main() {
 	float t = max(max(hit.x, 0.0), sliceEnd * vRatio * scale);
 	float tEnd = min(hit.y, sliceEnd * scale);
 	if (tEnd <= t) discard;
-	const int STEPS = 4;
+	const int STEPS = 2;
 	float stepLength = (tEnd - t) / float(STEPS);
 	float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + vRatio * 7.13);
-	t += stepLength * jitter;
+	t += stepLength * mix(0.5, jitter, 0.6);
 	float transmittance = 1.0;
 	vec3 light = vec3(0.0);
 	float worldStep = stepLength / scale;
@@ -151,8 +147,9 @@ void main() {
 			float extinction = d * 0.04 * worldStep;
 			float absorbed = transmittance * (1.0 - exp(-extinction));
 			float height = clamp(q.z * 0.5 + 0.5, 0.0, 1.0);
-			float above = density(q + vec3(0.0, 0.0, 0.22)) * uFade;
-			float lit = clamp(pow(height, 0.7) * (1.15 - 0.45 * d) - 0.65 * above, 0.0, 1.0);
+			float near = density(q + uToLight * 0.12);
+			float far = density(q + uToLight * 0.34);
+			float lit = (0.35 + 0.65 * height) * exp(-0.9 * near - 0.7 * far);
 			light += absorbed * mix(uShadow, uLight, lit);
 			transmittance *= exp(-extinction);
 			if (transmittance < 0.02) break;
@@ -180,19 +177,23 @@ in vec2 vUv;
 in float vSeed;
 uniform float uTime;
 uniform float uIntensity;
+uniform highp sampler3D uNoise;
 out vec4 outColor;
-${noise}
 void main() {
 	vec2 uv = vUv;
-	float n = fbm(vec3(uv.x * 3.0 + vSeed * 7.0, uv.y * 2.5 - uTime * 2.2, vSeed * 3.0 + uTime * 0.6));
-	float width = (1.0 - uv.y) * 0.5 + 0.08;
-	float body = 1.0 - smoothstep(width * 0.5, width, abs(uv.x - 0.5) + (n - 0.5) * 0.35 * uv.y);
-	float top = 1.0 - smoothstep(0.35, 1.0, uv.y + (n - 0.5) * 0.5);
-	float shape = body * top * smoothstep(0.0, 0.08, uv.y);
+	float x = uv.x - 0.5;
+	float rise = uTime * (1.1 + 0.6 * vSeed);
+	float sway = texture(uNoise, vec3(uv.x * 0.2 + vSeed * 7.0, uv.y * 0.3 - rise * 0.35, vSeed * 3.0)).r - 0.47;
+	float tongues = texture(uNoise, vec3((x + sway * 0.5) * 0.7 + vSeed * 5.0, uv.y * 0.4 - rise * 0.6, uTime * 0.05 + vSeed)).r;
+	float taper = 0.44 * sqrt(max(1.0 - uv.y, 0.0)) * smoothstep(0.0, 0.12, uv.y + 0.05);
+	float body = 1.0 - smoothstep(0.0, max(taper, 0.02), abs(x + sway * uv.y * 0.9));
+	float flame = body * 1.25 - uv.y * 0.75 + (tongues - 0.5) * 2.1;
+	float shape = smoothstep(0.05, 0.4, flame) * smoothstep(0.0, 0.05, body) * smoothstep(0.0, 0.1, uv.y);
 	if (shape < 0.01) discard;
-	float heat = clamp(shape * (1.2 - uv.y) + 0.1, 0.0, 1.0);
-	vec3 color = mix(vec3(1.0, 0.18, 0.02), vec3(1.0, 0.7, 0.28), heat) * (1.2 + 4.0 * heat * heat);
-	outColor = vec4(color * shape * uIntensity, 1.0);
+	float heat = clamp(flame * 1.1 - uv.y * 0.35, 0.0, 1.0);
+	vec3 color = mix(vec3(0.75, 0.09, 0.005), vec3(1.7, 0.62, 0.09), smoothstep(0.0, 0.55, heat));
+	color = mix(color, vec3(3.0, 1.9, 0.7), smoothstep(0.6, 1.0, heat));
+	outColor = vec4(color * shape, shape * 0.65) * uIntensity;
 }
 `;
 
@@ -253,6 +254,20 @@ const EMPTY_VOLUME = new THREE.Data3DTexture(new Uint8Array(2), 1, 1, 1);
 EMPTY_VOLUME.format = THREE.RGFormat;
 EMPTY_VOLUME.needsUpdate = true;
 
+let noiseTexture: THREE.Data3DTexture | null = null;
+
+function sharedNoise(): THREE.Data3DTexture {
+	if (noiseTexture) return noiseTexture;
+	noiseTexture = new THREE.Data3DTexture(fractalNoise(64), 64, 64, 64);
+	noiseTexture.format = THREE.RedFormat;
+	noiseTexture.minFilter = THREE.LinearFilter;
+	noiseTexture.magFilter = THREE.LinearFilter;
+	noiseTexture.wrapS = noiseTexture.wrapT = noiseTexture.wrapR = THREE.RepeatWrapping;
+	noiseTexture.unpackAlignment = 1;
+	noiseTexture.needsUpdate = true;
+	return noiseTexture;
+}
+
 interface SmokeTexture {
 	texture: THREE.Data3DTexture;
 	min: THREE.Vector3;
@@ -266,20 +281,16 @@ function smokeTexture(volume: SmokeVolume): SmokeTexture {
 	let cached = smokeTextures.get(volume);
 	if (cached) return cached;
 	const [nx, ny, nz] = volume.dims;
-	const data = new Uint8Array(nx * ny * nz * 2);
-	for (let i = 0; i < nx * ny * nz; i++) data[i * 2 + 1] = 255;
+	const { data, inside } = smokeField(volume);
 	const bounds = new THREE.Box3();
 	const point = new THREE.Vector3();
-	const count = volume.cells.length;
-	volume.cells.forEach((cell, k) => {
-		data[cell * 2] = 255;
-		data[cell * 2 + 1] = Math.round(255 * (1 - k / count));
+	for (const cell of inside) {
 		const x = cell % nx;
 		const y = Math.floor(cell / nx) % ny;
 		const z = Math.floor(cell / (nx * ny));
 		point.set(x + 0.5, y + 0.5, z + 0.5).multiplyScalar(volume.cell);
 		bounds.expandByPoint(point);
-	});
+	}
 	const texture = new THREE.Data3DTexture(data, nx, ny, nz);
 	texture.format = THREE.RGFormat;
 	texture.minFilter = THREE.LinearFilter;
@@ -287,7 +298,7 @@ function smokeTexture(volume: SmokeVolume): SmokeTexture {
 	texture.unpackAlignment = 1;
 	texture.needsUpdate = true;
 	const min = new THREE.Vector3(...volume.min);
-	bounds.expandByScalar(volume.cell).translate(min);
+	bounds.expandByScalar(volume.cell * 2).translate(min);
 	cached = {
 		texture,
 		min,
@@ -353,6 +364,7 @@ export class GameEffects {
 	private tracerPositions = new Float32Array(3 * 2 * 256);
 	private light = new THREE.Vector3(1, 1, 1);
 	private shadow = new THREE.Vector3(0.3, 0.3, 0.3);
+	private toLight = new THREE.Vector3(0, 0, 1);
 	private matrix = new THREE.Matrix4();
 	private quaternion = new THREE.Quaternion();
 	private vector = new THREE.Vector3();
@@ -390,6 +402,9 @@ export class GameEffects {
 			const direct = sun ? luma(sun) : 0;
 			this.light.setScalar(ambient * 1.15 + direct * 0.15).multiply(SMOKE_TINT);
 			this.shadow.setScalar(ambient * 0.6).multiply(SMOKE_TINT);
+			const toSun = shading?.uniforms.uSunDir?.value as THREE.Vector3 | undefined;
+			this.toLight.set(0, 0, 1);
+			if (toSun && direct > 0) this.toLight.add(toSun).normalize();
 			this.impacts.setLight(this.light);
 		}
 	}
@@ -465,13 +480,15 @@ export class GameEffects {
 					uSpread: { value: 1 },
 					uHasVolume: { value: 0 },
 					uVolume: { value: EMPTY_VOLUME },
+					uNoise: { value: sharedNoise() },
 					uVolumeMin: { value: new THREE.Vector3() },
 					uVolumeSize: { value: new THREE.Vector3(1, 1, 1) },
 					uFade: { value: 1 },
 					uSeed: { value: 0 },
 					uTime: { value: 0 },
 					uLight: { value: this.light },
-					uShadow: { value: this.shadow }
+					uShadow: { value: this.shadow },
+					uToLight: { value: this.toLight }
 				},
 				transparent: true,
 				depthWrite: false,
@@ -538,10 +555,16 @@ export class GameEffects {
 				glslVersion: THREE.GLSL3,
 				vertexShader: flameVertex,
 				fragmentShader: flameFragment,
-				uniforms: { uTime: { value: 0 }, uIntensity: { value: 1 } },
+				uniforms: {
+					uTime: { value: 0 },
+					uIntensity: { value: 1 },
+					uNoise: { value: sharedNoise() }
+				},
 				transparent: true,
 				depthWrite: false,
-				blending: THREE.AdditiveBlending,
+				blending: THREE.CustomBlending,
+				blendSrc: THREE.OneFactor,
+				blendDst: THREE.OneMinusSrcAlphaFactor,
 				side: THREE.DoubleSide
 			});
 			const flames = new THREE.InstancedMesh(this.flamePlane, material, FIRE_FLAMES);
@@ -590,7 +613,7 @@ export class GameEffects {
 		for (let i = 0; i < FIRE_FLAMES; i++) {
 			const angle = hash(seed * 31 + i) * Math.PI * 2;
 			const distance = Math.sqrt(hash(seed * 57 + i * 3)) * FIRE_RADIUS * spread;
-			const height = (30 + 50 * hash(seed + i * 11)) * (0.6 + 0.4 * fade);
+			const height = (28 + 44 * hash(seed + i * 11)) * (0.6 + 0.4 * fade);
 			const width = height * (0.55 + 0.25 * hash(seed + i * 5));
 			this.vector.set(
 				effect.x + Math.cos(angle) * distance,
@@ -606,7 +629,7 @@ export class GameEffects {
 		fire.glow.position.set(effect.x, effect.y, effect.z + 2);
 		fire.glow.scale.setScalar(FIRE_RADIUS * spread * 1.4);
 		(fire.glow.material.uniforms.uColor!.value as THREE.Vector3)
-			.set(2.5, 0.75, 0.15)
+			.set(1.6, 0.5, 0.08)
 			.multiplyScalar(fade);
 	}
 
