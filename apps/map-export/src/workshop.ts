@@ -31,6 +31,16 @@ async function linkOrCopy(from: string, to: string) {
 	await link(from, to).catch(() => copyFile(from, to));
 }
 
+// The names come from whoever made the map, so they must not lead out of the work folder.
+export function nestedMaps(paths: string[]): string[] {
+	return paths.filter(
+		(path) =>
+			path.endsWith('.vpk') &&
+			!/[\\:]/.test(path) &&
+			path.split('/').every((part) => part !== '' && part !== '.' && part !== '..')
+	);
+}
+
 // Workshop downloads hold maps/<map>.vpk inside an outer vpk with the models and textures.
 // Source 2 Viewer only finds those when the outer vpk is a game folder listed in gameinfo.gi.
 export async function unpackAddon(
@@ -39,7 +49,7 @@ export async function unpackAddon(
 	csgo: string,
 	workDir: string
 ): Promise<AddonPaths | null> {
-	const nested = outer.list('maps/').filter((path) => path.endsWith('.vpk'));
+	const nested = nestedMaps(outer.list('maps/'));
 	const mapPath = `maps/${map}.vpk`;
 	if (!nested.includes(mapPath)) return null;
 
